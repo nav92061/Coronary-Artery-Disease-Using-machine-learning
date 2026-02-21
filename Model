@@ -1,0 +1,104 @@
+import os
+import numpy as np
+import matplotlib.pyplot as plt
+from tensorflow.keras.models import Sequential, Model
+from tensorflow.keras.layers import Conv2D, MaxPooling2D, Flatten, Dense, Dropout
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from tensorflow.keras.optimizers import Adam
+from tensorflow.keras import callbacks
+from tensorflow.keras.models import load_model
+from tensorflow.keras.preprocessing import image
+from tensorflow.keras.applications import VGG16
+
+# paths to the data
+healthy_dir = '/content/extracted_data/Dataset/Healthy'
+patient_dir = '/content/extracted_data/Dataset/Patient'
+
+# image size for vgg16 input
+img_size = (224, 224)
+
+# augmentation for training, just rescaling for test
+train_datagen = ImageDataGenerator(rescale=1./255,
+                                   rotation_range=30,
+                                   width_shift_range=0.2,
+                                   height_shift_range=0.2,
+                                   shear_range=0.2,
+                                   zoom_range=0.2,
+                                   horizontal_flip=True,
+                                   fill_mode='nearest')
+test_datagen = ImageDataGenerator(rescale=1./255)
+
+# load images from directories
+train_data = train_datagen.flow_from_directory(healthy_dir,
+                                               target_size=img_size,
+                                               batch_size=32,
+                                               class_mode='binary',
+                                               shuffle=True)
+test_data = test_datagen.flow_from_directory(patient_dir,
+                                             target_size=img_size,
+                                             batch_size=32,
+                                             class_mode='binary',
+                                             shuffle=False)
+
+# use pretrained vgg16 as feature extractor, freeze its weights
+base_model = VGG16(weights='imagenet', include_top=False, input_shape=(224, 224, 3))
+base_model.trainable = False
+
+# add our own classification layers on top
+model = Sequential()
+model.add(base_model)
+model.add(Flatten())
+model.add(Dense(256, activation='relu'))
+model.add(Dropout(0.5))
+model.add(Dense(1, activation='sigmoid'))  # binary output
+
+# compile with low lr for stable training
+model.compile(optimizer=Adam(learning_rate=0.0001), loss='binary_crossentropy', metrics=['accuracy'])
+
+model.summary()
+
+# save the best model based on val loss
+model_checkpoint = callbacks.ModelCheckpoint('/content/drive/MyDrive/best_model.h5',
+                                             save_best_only=True,
+                                             save_weights_only=False,
+                                             monitor='val_loss',
+                                             mode='min', verbose=1)
+
+# stop early if val loss doesn't improve for 5 epochs
+early_stopping = callbacks.EarlyStopping(monitor='val_loss', patience=5, restore_best_weights=True)
+
+# train
+history = model.fit(train_data,
+                    steps_per_epoch=len(train_data),
+                    epochs=10,
+                    validation_data=test_data,
+                    validation_steps=len(test_data),
+                    callbacks=[model_checkpoint, early_stopping])
+
+# plot accuracy and loss
+plt.figure(figsize=(12, 6))
+
+plt.subplot(1, 2, 1)
+plt.plot(history.history['accuracy'], label='Train Accuracy')
+plt.plot(history.history['val_accuracy'], label='Validation Accuracy')
+plt.legend()
+plt.title('Accuracy')
+
+plt.subplot(1, 2, 2)
+plt.plot(history.history['loss'], label='Train Loss')
+plt.plot(history.history['val_loss'], label='Validation Loss')
+plt.legend()
+plt.title('Loss')
+
+plt.show()
+
+# load best model and test on a single image
+model = load_model('/content/drive/MyDrive/best_model.h5')
+
+img_path = '/content/extracted_data/Dataset/Healthy/Patient_94/Patient_94.png'
+img = image.load_img(img_path, target_size=(224, 224))
+img_array = image.img_to_array(img) / 255.0
+img_array = np.expand_dims(img_array, axis=0)
+
+prediction = model.predict(img_array)
+print("Prediction (0=Healthy, 1=Diseased):", prediction)
